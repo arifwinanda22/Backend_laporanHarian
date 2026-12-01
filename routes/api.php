@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\BarangKeluarController;
 use App\Http\Controllers\Api\AsetController;
 use App\Http\Controllers\Api\InventoryController;
 use App\Http\Controllers\Api\PeminjamanAsetController;
+use App\Http\Controllers\Api\ArsipDokumenController;
 use App\Models\User;
 
 // --- Public Routes ---
@@ -79,6 +80,11 @@ Route::middleware('auth:sanctum')->group(function () {
     
     // Monitoring
     Route::apiResource('monitoring', MonitoringController::class);
+
+
+    // ... route pekerjaan & monitoring yang sudah ada ...
+    Route::get('/arsip', [ArsipDokumenController::class, 'index']);
+    
 });
 
 //Route untuk Data Aset

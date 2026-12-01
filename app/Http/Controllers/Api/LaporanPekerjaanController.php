@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\LaporanPekerjaan;
+use App\Models\ArsipDokumen;
+use App\Services\OcrService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Auth;
@@ -148,14 +150,16 @@ class LaporanPekerjaanController extends Controller
         }
     }
 
-    // ADMIN APPROVE PEKERJAAN
-    public function approvePekerjaan(Request $request, $id)
+    // ADMIN APPROVE PEKERJAAN + AUTO-ARCHIVING
+   public function approvePekerjaan(Request $request, $id)
     {
         try {
-            if (Auth::user()->role !== 'admin') {
+            $user = Auth::user();
+            $isAdmin = ($user instanceof \App\Models\Admin) || (($user->role ?? null) === 'admin');
+
+            if (!$isAdmin) {
                 return response()->json(['message' => 'Unauthorized'], 403);
             }
-
             $laporan = LaporanPekerjaan::findOrFail($id);
             
             $request->validate([
@@ -165,6 +169,46 @@ class LaporanPekerjaanController extends Controller
             $laporan->update([
                 'status' => $request->status
             ]);
+
+           
+            if (strtolower($request->status) === 'selesai') {
+                // 1. Ekstrak isi teks dari ke-4 dokumen lampiran
+                $hasilOcr = OcrService::extractAllDocuments($laporan->lampiran);
+                $indeksTeks = !empty($hasilOcr)
+                    ? $hasilOcr
+                    : ($laporan->deskripsi ?? 'Laporan Pekerjaan ' . $laporan->id_pekerjaan);
+
+                // 2. Buat nomor arsip otomatis
+               // 2. Buat nomor arsip otomatis berdasarkan ID terakhir agar tidak pernah bentrok
+                $lastArsip = ArsipDokumen::latest('id')->first();
+                $urutan = $lastArsip ? ($lastArsip->id + 1) : 1;
+
+                do {
+                    $nomorArsip = sprintf(
+                        'ARS/%s/%s/%04d',
+                        strtoupper(substr($laporan->bagian ?? 'SDM', 0, 3)),
+                        now()->format('Y/m'),
+                        $urutan
+                    );
+                    $urutan++;
+                } while (ArsipDokumen::where('nomor_arsip', $nomorArsip)->exists());
+                // 3. Simpan ke database arsip_dokumens
+                $approverId = \App\Models\User::where('id', Auth::id())->exists() ? Auth::id() : null;
+                ArsipDokumen::firstOrCreate(
+                    ['pekerjaan_id' => $laporan->id],
+                    [
+                        'approved_by' => $approverId,
+                        'nomor_arsip' => $nomorArsip,
+                        'kode_klasifikasi' => 'KP.04 - ' . ucfirst($laporan->jenis_pekerjaan ?? 'Umum'),
+                        'judul_dokumen' => $laporan->deskripsi ?? 'Laporan Pekerjaan ' . $laporan->id_pekerjaan,
+                        'file_lampiran' => $laporan->lampiran,
+                        'hasil_ocr_text' => $indeksTeks,
+                        'status_retensi' => 'Aktif',
+                        'tanggal_retensi_aktif' => Carbon::now()->addYears(2)->toDateString(),
+                        'tanggal_retensi_inaktif' => Carbon::now()->addYears(5)->toDateString(),
+                    ]
+                );
+            }
 
             return response()->json([
                 'success' => true, 
@@ -193,7 +237,7 @@ class LaporanPekerjaanController extends Controller
                 'bagian' => 'required|string',
                 'petugas' => 'required|string',
                 'deskripsi' => 'nullable|string',
-                'lampiran.*' => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:2048',
+                'lampiran.*' => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:10240',
             ]);
 
             $lampiranPaths = $laporan->lampiran ?? [];
